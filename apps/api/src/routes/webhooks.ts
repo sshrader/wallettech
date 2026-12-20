@@ -8,9 +8,8 @@ import { safeEqual } from "../auth.js";
  * Configure the webhook's authHeader to equal HELIUS_WEBHOOK_SECRET.
  * Only transactions touching REGISTERED wallets are stored. Everything else is dropped.
  */
-export async function registerWebhookRoutes(app: FastifyInstance, db: Db) {
+export function registerWebhookRoutes(app: FastifyInstance, db: Db, secret: string | undefined) {
   app.post("/webhooks/helius", async (req, reply) => {
-    const secret = process.env.HELIUS_WEBHOOK_SECRET;
     const provided = String(req.headers.authorization ?? "");
     if (!secret || !safeEqual(provided, secret)) return reply.code(401).send({ error: "Unauthorized" });
 

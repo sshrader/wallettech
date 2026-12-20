@@ -11,3 +11,5 @@ dist/
 *.keypair.json
 id.json
 *.pem
+next-env.d.ts
+*.tsbuildinfo

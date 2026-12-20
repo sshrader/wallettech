@@ -1,5 +1,33 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { and, eq, isNull } from "drizzle-orm";
+import { sessions, users, type Db } from "@wallettech/db";
+import type { UserRole } from "@wallettech/shared";
+import type { Config } from "./config.js";
+
+export const SESSION_COOKIE = "wt_session";
+
+export interface SessionUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  sessionId: string;
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    user?: SessionUser;
+  }
+}
+
+export function sha256(s: string): string {
+  return createHash("sha256").update(s).digest("hex");
+}
+
+export function randomToken(bytes = 32): string {
+  return randomBytes(bytes).toString("base64url");
+}
 
 export function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
@@ -7,21 +35,62 @@ export function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
-/**
- * Placeholder auth: a single static bearer token.
- * TODO (roadmap step 1): replace with passkeys + MFA, per-user roles, and approver separation.
- */
-export async function requireAdmin(req: FastifyRequest, reply: FastifyReply) {
-  const expected = process.env.ADMIN_API_TOKEN;
-  if (!expected || expected.length < 24) {
-    return reply.code(500).send({ error: "ADMIN_API_TOKEN is not configured (min 24 chars)" });
-  }
-  const header = req.headers.authorization ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!safeEqual(token, expected)) return reply.code(401).send({ error: "Unauthorized" });
-  (req as FastifyRequest & { actor: string }).actor = "admin";
+export async function createSession(db: Db, cfg: Config, userId: string, userAgent?: string) {
+  const token = randomToken();
+  const expiresAt = new Date(Date.now() + cfg.sessionTtlMs);
+  await db.insert(sessions).values({ tokenHash: sha256(token), userId, userAgent: userAgent?.slice(0, 300), expiresAt });
+  return { token, expiresAt };
+}
+
+export function setSessionCookie(reply: FastifyReply, cfg: Config, token: string, expiresAt: Date) {
+  reply.setCookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: cfg.production,
+    sameSite: "strict",
+    path: "/",
+    expires: expiresAt,
+  });
+}
+
+/** Resolves the cookie to a live session, enforcing absolute expiry, idle timeout, revocation and disabled users. */
+export function sessionLoader(db: Db, cfg: Config) {
+  return async function loadSession(req: FastifyRequest): Promise<void> {
+    const token = req.cookies[SESSION_COOKIE];
+    if (!token) return;
+    const [row] = await db
+      .select({
+        sessionId: sessions.id,
+        lastSeenAt: sessions.lastSeenAt,
+        expiresAt: sessions.expiresAt,
+        id: users.id,
+        email: users.email,
+        displayName: users.displayName,
+        role: users.role,
+        disabled: users.disabled,
+      })
+      .from(sessions)
+      .innerJoin(users, eq(users.id, sessions.userId))
+      .where(and(eq(sessions.tokenHash, sha256(token)), isNull(sessions.revokedAt)));
+    if (!row || row.disabled) return;
+    const now = Date.now();
+    if (row.expiresAt.getTime() <= now || now - row.lastSeenAt.getTime() > cfg.sessionIdleMs) return;
+    if (now - row.lastSeenAt.getTime() > 60_000) {
+      await db.update(sessions).set({ lastSeenAt: new Date(now) }).where(eq(sessions.id, row.sessionId));
+    }
+    req.user = { id: row.id, email: row.email, displayName: row.displayName, role: row.role, sessionId: row.sessionId };
+  };
+}
+
+/** Route guard: require a signed-in user, optionally restricted to certain roles. */
+export function requireRole(...allowed: UserRole[]) {
+  return async function guard(req: FastifyRequest, reply: FastifyReply) {
+    if (!req.user) return reply.code(401).send({ error: "Not signed in" });
+    if (allowed.length > 0 && !allowed.includes(req.user.role)) {
+      return reply.code(403).send({ error: "Your role is not allowed to do this" });
+    }
+  };
 }
 
 export function actorOf(req: FastifyRequest): string {
-  return (req as FastifyRequest & { actor?: string }).actor ?? "unknown";
+  return req.user?.email ?? "anonymous";
 }

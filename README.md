@@ -35,16 +35,40 @@ npm run dev:web               # http://localhost:3000
 npm run typecheck && npm test
 ```
 
-Try it:
+### First sign-in
+
+1. Set `BOOTSTRAP_TOKEN` in `.env` to a long random value and restart the API.
+2. Open <http://localhost:3000/bootstrap>, enter your email, name and the token, then create a
+   passkey (a PIN or biometric is required). `localhost` is a valid WebAuthn origin for dev.
+3. Remove `BOOTSTRAP_TOKEN` from the environment. The bootstrap endpoint also refuses to run
+   once any passkey exists.
+4. Create more users from the API (`POST /users`, admin only). Each gets a one-time invite
+   code, shown once, valid 24h, that they redeem at `/register`.
+
+### Tests
+
+API integration tests run against a real Postgres and **truncate auth tables**, so they refuse
+to run unless the database name ends in `_test`:
 
 ```bash
-TOKEN=$(grep ADMIN_API_TOKEN .env | cut -d= -f2)
-curl -s -X POST localhost:3001/projects -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' -d '{"slug":"p01","name":"Pilot 1"}'
+createdb wallettech_test   # or: docker compose exec postgres createdb -U wallettech wallettech_test
+export DATABASE_URL=postgres://wallettech:wallettech@localhost:5432/wallettech_test
+npm run db:migrate && npm test
 ```
+
+They use a software passkey authenticator, so the real WebAuthn verification code runs end to
+end without a browser.
 
 ## Security properties built in
 
+- **Passkey-only sign-in.** WebAuthn with required user verification (PIN/biometric) and
+  discoverable credentials. No passwords exist. Sign-in counters detect cloned authenticators.
+- **Roles and separation of duties.** `requester`, `approver`, `admin`. Admins cannot change
+  their own role or disable themselves, and `canApprove()` forbids self-approval.
+- **Sessions.** Opaque random tokens stored hashed, `HttpOnly` + `SameSite=Strict` cookie,
+  12h absolute and 2h idle expiry, revoked on logout or when a user is disabled.
+- **CSRF and abuse controls.** State-changing requests must carry our own `Origin`; auth
+  endpoints are rate limited; failed sign-ins are written to the audit log.
 - **No key storage.** The schema holds public addresses and an opaque `signer_ref` only.
 - **Key-material guard.** The API rejects any request body that looks like a secret key,
   keypair array, or seed phrase, and request bodies and auth headers are redacted from logs.
@@ -57,10 +81,13 @@ curl -s -X POST localhost:3001/projects -H "authorization: Bearer $TOKEN" \
 
 ## Known gaps (see docs/ROADMAP.md)
 
-- Auth is a single static admin token. Replace with passkeys + MFA and per-user roles before
-  any real use.
+- Lost-admin recovery: if the only admin loses every passkey there is no in-app recovery.
+  Register at least two passkeys per admin, and keep a documented break-glass procedure
+  (direct database access) in the threat model.
 - No signing flow yet. Funding proposals, simulation, and hardware/Squads approval are Step 3.
-- Migrations have not been exercised against a live Postgres in CI yet.
+- The dashboard UI covers sign-in only; data views are next.
+- Passkey flows are tested with a software authenticator, not yet by hand in a real browser
+  with a hardware key. Do that once on a dev deployment.
 
 ## Deploying
 

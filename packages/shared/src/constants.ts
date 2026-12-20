@@ -27,6 +27,10 @@ export type Network = (typeof NETWORKS)[number];
 export const SIGNER_KINDS = ["hardware", "squads", "kms", "external"] as const;
 export type SignerKind = (typeof SIGNER_KINDS)[number];
 
+/** requester: proposes funding; approver: approves it (never their own); admin: manages users/registry. */
+export const USER_ROLES = ["requester", "approver", "admin"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
 export const MAX_PROJECTS = 25;
 export const MAX_PROJECT_WALLETS = 4;
 

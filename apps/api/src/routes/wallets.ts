@@ -4,7 +4,7 @@ import { isAddress } from "@solana/kit";
 import { and, eq } from "drizzle-orm";
 import { appendAudit, projects, wallets, type Db } from "@wallettech/db";
 import { NETWORKS, SIGNER_KINDS, WALLET_ROLES } from "@wallettech/shared";
-import { actorOf } from "../auth.js";
+import { actorOf, requireRole } from "../auth.js";
 
 const registerWallet = z
   .object({
@@ -22,7 +22,7 @@ const registerWallet = z
   });
 
 export function registerWalletRoutes(app: FastifyInstance, db: Db) {
-  app.get("/wallets", async (req) => {
+  app.get("/wallets", { preHandler: requireRole() }, async (req) => {
     const { projectSlug } = z.object({ projectSlug: z.string().optional() }).parse(req.query);
     if (!projectSlug) return db.select().from(wallets).orderBy(wallets.label);
     const [p] = await db.select().from(projects).where(eq(projects.slug, projectSlug));
@@ -30,7 +30,7 @@ export function registerWalletRoutes(app: FastifyInstance, db: Db) {
     return db.select().from(wallets).where(eq(wallets.projectId, p.id)).orderBy(wallets.label);
   });
 
-  app.post("/wallets", async (req, reply) => {
+  app.post("/wallets", { preHandler: requireRole("admin") }, async (req, reply) => {
     const body = registerWallet.parse(req.body);
 
     let projectId: string | null = null;

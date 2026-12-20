@@ -1,0 +1,215 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { sql } from "drizzle-orm";
+import { createDb, sessions, verifyAuditChain } from "@wallettech/db";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../src/app.js";
+import type { Config } from "../src/config.js";
+import { SoftAuthenticator } from "./soft-authenticator.js";
+
+const url = process.env.DATABASE_URL ?? "";
+if (!/\/[^/]*_test$/.test(url)) {
+  throw new Error("Refusing to run: DATABASE_URL must point at a database whose name ends in _test (tests truncate auth tables).");
+}
+
+const ORIGIN = "https://wallet.test";
+const RP_ID = "wallet.test";
+const BOOTSTRAP = "bootstrap-secret-0123456789abcdef";
+const cfg: Config = {
+  production: false,
+  rpId: RP_ID,
+  origin: ORIGIN,
+  rpName: "Wallettech Test",
+  bootstrapToken: BOOTSTRAP,
+  webhookSecret: "whsec",
+  sessionTtlMs: 12 * 3600_000,
+  sessionIdleMs: 2 * 3600_000,
+  inviteTtlMs: 24 * 3600_000,
+};
+
+const { db, pool } = createDb(url);
+let app: FastifyInstance;
+
+type Json = Record<string, any>;
+async function call(method: "GET" | "POST", path: string, opts: { body?: unknown; cookie?: string; origin?: string | null } = {}) {
+  const headers: Record<string, string> = {};
+  if (opts.cookie) headers.cookie = opts.cookie;
+  if (opts.origin !== null && method === "POST") headers.origin = opts.origin ?? ORIGIN;
+  const res = await app.inject({ method, url: path, headers, payload: opts.body as any });
+  const setCookie = res.cookies.find((c) => c.name === "wt_session");
+  return { status: res.statusCode, json: (res.body ? safeJson(res.body) : {}) as Json, cookie: setCookie?.value ? `wt_session=${setCookie.value}` : undefined };
+}
+function safeJson(s: string) {
+  try { return JSON.parse(s); } catch { return {}; }
+}
+
+async function enrol(code: string, device = new SoftAuthenticator(RP_ID, ORIGIN)) {
+  const opts = await call("POST", "/auth/register/options", { body: { code } });
+  assert.equal(opts.status, 200, JSON.stringify(opts.json));
+  const reg = await call("POST", "/auth/register/verify", {
+    body: { code, challengeId: opts.json.challengeId, response: device.register(opts.json.options.challenge) },
+  });
+  return { device, reg };
+}
+
+async function loginWith(device: SoftAuthenticator, o: Parameters<SoftAuthenticator["login"]>[1] = {}) {
+  const opts = await call("POST", "/auth/login/options", { body: {} });
+  assert.equal(opts.status, 200);
+  const res = await call("POST", "/auth/login/verify", { body: { challengeId: opts.json.challengeId, response: device.login(opts.json.options.challenge, o) } });
+  return { opts, res };
+}
+
+before(async () => {
+  // Everything except audit_logs (append-only by design; the hash chain is checked, not reset).
+  await db.execute(sql`truncate users, passkey_credentials, sessions, invites, webauthn_challenges, projects, wallets restart identity cascade`);
+  app = await buildApp(db, cfg, { logger: false });
+  await app.ready();
+});
+after(async () => {
+  await app.close();
+  await pool.end();
+});
+
+describe("passkey auth and roles", () => {
+  let adminCookie = "";
+  let adminDevice: SoftAuthenticator;
+  let requesterDevice: SoftAuthenticator;
+  let requesterCookie = "";
+  let requesterId = "";
+
+  test("unauthenticated requests are rejected", async () => {
+    assert.equal((await call("GET", "/projects")).status, 401);
+    assert.equal((await call("GET", "/auth/me")).status, 401);
+    assert.equal((await call("GET", "/audit")).status, 401);
+  });
+
+  test("bootstrap needs the right token", async () => {
+    const bad = await call("POST", "/auth/bootstrap", { body: { email: "a@x.io", displayName: "A", token: "nope" } });
+    assert.equal(bad.status, 401);
+  });
+
+  test("first admin: bootstrap -> passkey registration -> signed in", async () => {
+    const b = await call("POST", "/auth/bootstrap", { body: { email: "Admin@X.io", displayName: "Admin", token: BOOTSTRAP } });
+    assert.equal(b.status, 201);
+    const { device, reg } = await enrol(b.json.code);
+    assert.equal(reg.status, 201, JSON.stringify(reg.json));
+    assert.equal(reg.json.role, "admin");
+    assert.equal(reg.json.email, "admin@x.io");
+    assert.ok(reg.cookie, "session cookie set");
+    adminDevice = device;
+    adminCookie = reg.cookie!;
+    const me = await call("GET", "/auth/me", { cookie: adminCookie });
+    assert.equal(me.status, 200);
+    assert.equal(me.json.role, "admin");
+  });
+
+  test("bootstrap closes once any passkey exists", async () => {
+    const b = await call("POST", "/auth/bootstrap", { body: { email: "x@x.io", displayName: "X", token: BOOTSTRAP } });
+    assert.equal(b.status, 409, "bootstrap is closed once a passkey exists");
+  });
+
+  test("login with passkey works; replaying the same response fails", async () => {
+    const { opts, res } = await loginWith(adminDevice);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.ok(res.cookie);
+    const replay = await call("POST", "/auth/login/verify", {
+      body: { challengeId: opts.json.challengeId, response: adminDevice.login(opts.json.options.challenge) },
+    });
+    assert.equal(replay.status, 401, "challenge is single use");
+  });
+
+  test("login from the wrong origin or without user verification is rejected", async () => {
+    assert.equal((await loginWith(adminDevice, { origin: "https://evil.test" })).res.status, 401);
+    assert.equal((await loginWith(adminDevice, { userVerified: false })).res.status, 401);
+  });
+
+  test("a stale counter (cloned authenticator) is rejected", async () => {
+    adminDevice.counter = 50;
+    assert.equal((await loginWith(adminDevice, { counter: 51 })).res.status, 200);
+    assert.equal((await loginWith(adminDevice, { counter: 10 })).res.status, 401);
+  });
+
+  test("registering without user verification is rejected", async () => {
+    const created = await call("POST", "/users", { cookie: adminCookie, body: { email: "weak@x.io", displayName: "Weak", role: "requester" } });
+    assert.equal(created.status, 201);
+    const code = created.json.inviteCode;
+    const device = new SoftAuthenticator(RP_ID, ORIGIN);
+    const opts = await call("POST", "/auth/register/options", { body: { code } });
+    const reg = await call("POST", "/auth/register/verify", {
+      body: { code, challengeId: opts.json.challengeId, response: device.register(opts.json.options.challenge, { userVerified: false }) },
+    });
+    assert.equal(reg.status, 400);
+  });
+
+  test("admin invites a requester who can enrol, then read but not write", async () => {
+    const created = await call("POST", "/users", { cookie: adminCookie, body: { email: "req@x.io", displayName: "Req", role: "requester" } });
+    assert.equal(created.status, 201);
+    requesterId = created.json.id;
+    const { device, reg } = await enrol(created.json.inviteCode);
+    assert.equal(reg.status, 201);
+    requesterDevice = device;
+    requesterCookie = reg.cookie!;
+
+    const reuse = await call("POST", "/auth/register/options", { body: { code: created.json.inviteCode } });
+    assert.equal(reuse.status, 400, "used invite is dead");
+
+    assert.equal((await call("GET", "/projects", { cookie: requesterCookie })).status, 200);
+    assert.equal((await call("POST", "/projects", { cookie: requesterCookie, body: { slug: "p01", name: "x" } })).status, 403);
+    assert.equal((await call("GET", "/users", { cookie: requesterCookie })).status, 403);
+    assert.equal((await call("GET", "/audit", { cookie: requesterCookie })).status, 403);
+  });
+
+  test("admin can create projects and wallets; audit shows the acting user", async () => {
+    const p = await call("POST", "/projects", { cookie: adminCookie, body: { slug: "p01", name: "Pilot" } });
+    assert.equal(p.status, 201, JSON.stringify(p.json));
+    const audit = await call("GET", "/audit", { cookie: adminCookie });
+    assert.ok(audit.json.some((r: Json) => r.action === "project.create" && r.actor === "admin@x.io"));
+    const dup = await call("POST", "/projects", { cookie: adminCookie, body: { slug: "p01", name: "Again" } });
+    assert.equal(dup.status, 409, "duplicate slug is a conflict, not a server error");
+  });
+
+  test("state-changing requests need our own Origin (CSRF defence)", async () => {
+    assert.equal((await call("POST", "/projects", { cookie: adminCookie, origin: null, body: { slug: "p02", name: "x" } })).status, 403);
+    assert.equal((await call("POST", "/projects", { cookie: adminCookie, origin: "https://evil.test", body: { slug: "p02", name: "x" } })).status, 403);
+  });
+
+  test("admins cannot change their own role or disable themselves", async () => {
+    const me = (await call("GET", "/auth/me", { cookie: adminCookie })).json;
+    assert.equal((await call("POST", `/users/${me.id}/role`, { cookie: adminCookie, body: { role: "requester" } })).status, 409);
+    assert.equal((await call("POST", `/users/${me.id}/disable`, { cookie: adminCookie, body: {} })).status, 409);
+  });
+
+  test("idle sessions expire", async () => {
+    await db.execute(sql`update sessions set last_seen_at = now() - interval '3 hours' where user_id = ${requesterId}`);
+    assert.equal((await call("GET", "/auth/me", { cookie: requesterCookie })).status, 401);
+  });
+
+  test("disabling a user revokes sessions and blocks login", async () => {
+    const fresh = (await loginWith(requesterDevice)).res;
+    assert.equal(fresh.status, 200);
+    assert.equal((await call("GET", "/auth/me", { cookie: fresh.cookie })).status, 200);
+    assert.equal((await call("POST", `/users/${requesterId}/disable`, { cookie: adminCookie, body: {} })).status, 200);
+    assert.equal((await call("GET", "/auth/me", { cookie: fresh.cookie })).status, 401);
+    assert.equal((await loginWith(requesterDevice)).res.status, 401);
+    assert.equal((await call("POST", `/users/${requesterId}/enable`, { cookie: adminCookie, body: {} })).status, 200);
+    assert.equal((await loginWith(requesterDevice)).res.status, 200);
+  });
+
+  test("logout revokes the session server-side", async () => {
+    const s = (await loginWith(adminDevice)).res;
+    assert.equal((await call("POST", "/auth/logout", { cookie: s.cookie, body: {} })).status, 200);
+    assert.equal((await call("GET", "/auth/me", { cookie: s.cookie })).status, 401);
+    const rows = await db.select().from(sessions);
+    assert.ok(rows.every((r) => r.tokenHash.length === 64), "only hashed tokens stored");
+  });
+
+  test("webhook uses its own secret and no session", async () => {
+    assert.equal((await call("POST", "/webhooks/helius", { origin: null, body: [] })).status, 401);
+    const ok = await app.inject({ method: "POST", url: "/webhooks/helius", headers: { authorization: "whsec" }, payload: [] });
+    assert.equal(ok.statusCode, 200);
+  });
+
+  test("audit hash chain is intact after all of the above", async () => {
+    assert.equal(await verifyAuditChain(db), null);
+  });
+});

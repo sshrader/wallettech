@@ -1,4 +1,16 @@
-import type { ProjectStatus, RiskStatus } from "./constants.js";
+import type { ProjectStatus, RiskStatus, UserRole } from "./constants.js";
+
+/** Separation of duties: the person who requested an action may never approve it, and only approvers/admins can. */
+export function canApprove(
+  approver: { id: string; role: UserRole },
+  requestedByUserId: string,
+): { ok: true } | { ok: false; reason: string } {
+  if (approver.id === requestedByUserId) return { ok: false, reason: "Requester cannot approve their own request" };
+  if (approver.role !== "approver" && approver.role !== "admin") {
+    return { ok: false, reason: "Role is not allowed to approve" };
+  }
+  return { ok: true };
+}
 
 export interface AllocationCheckInput {
   /** Maximum approved for the project, in base units (lamports for SOL). */

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wallettech_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Must end in _test: the API tests truncate auth tables and refuse to run elsewhere.
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/wallettech_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Migrations match the schema (no uncommitted drift)
+        run: |
+          npm run db:generate
+          git diff --exit-code -- packages/db/migrations
+          test -z "$(git ls-files --others --exclude-standard -- packages/db/migrations)"
+      - name: Apply migrations
+        run: npm run db:migrate
+      - name: Unit tests
+        run: npm test -w @wallettech/shared
+      - name: API integration tests (real Postgres, software passkey authenticator)
+        run: npm test -w @wallettech/api
+      - name: Build web
+        run: npm run build -w @wallettech/web
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dependency vulnerability check (production deps)
+        run: npm audit --omit=dev --audit-level=high

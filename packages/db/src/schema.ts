@@ -18,6 +18,7 @@ import {
   PROJECT_STATUSES,
   RISK_STATUSES,
   SIGNER_KINDS,
+  USER_ROLES,
   WALLET_ROLES,
 } from "@wallettech/shared";
 
@@ -171,6 +172,75 @@ export const platformAccounts = pgTable("platform_accounts", {
   relatedPartyTradingAllowed: boolean("related_party_trading_allowed"),
   complianceNotes: text("compliance_notes"),
   rulesReviewedAt: timestamp("rules_reviewed_at", { withTimezone: true }),
+  createdAt: createdAt(),
+});
+
+// ---------------------------------------------------------------------------
+// Authentication: passkeys (WebAuthn), role-based users, cookie sessions.
+// Only public keys are stored. Session tokens are stored hashed.
+// ---------------------------------------------------------------------------
+
+export const userRole = pgEnum("user_role", USER_ROLES);
+
+export const users = pgTable("users", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  email: text("email").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  role: userRole("role").notNull().default("requester"),
+  disabled: boolean("disabled").notNull().default(false),
+  createdAt: createdAt(),
+});
+
+export const passkeyCredentials = pgTable(
+  "passkey_credentials",
+  {
+    /** WebAuthn credential ID, base64url. */
+    id: text("id").primaryKey(),
+    userId: uuid("user_id").notNull().references(() => users.id),
+    /** COSE public key, base64url. */
+    publicKey: text("public_key").notNull(),
+    counter: bigint("counter", { mode: "number" }).notNull().default(0),
+    transports: jsonb("transports").$type<string[]>(),
+    label: text("label"),
+    createdAt: createdAt(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (t) => [index("passkey_user_idx").on(t.userId)],
+);
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** SHA-256 of the opaque token held in the browser cookie. */
+    tokenHash: text("token_hash").notNull().unique(),
+    userId: uuid("user_id").notNull().references(() => users.id),
+    userAgent: text("user_agent"),
+    createdAt: createdAt(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [index("sessions_user_idx").on(t.userId)],
+);
+
+/** Short-lived, single-use WebAuthn challenges. */
+export const webauthnChallenges = pgTable("webauthn_challenges", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  challenge: text("challenge").notNull(),
+  purpose: text("purpose").notNull(), // "register" | "login"
+  userId: uuid("user_id").references(() => users.id),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
+/** One-time codes that let a user enrol a passkey (first admin bootstrap, new users, lost-device recovery). */
+export const invites = pgTable("invites", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id),
+  /** SHA-256 of the code; the code itself is shown once and never stored. */
+  codeHash: text("code_hash").notNull().unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
   createdAt: createdAt(),
 });
 

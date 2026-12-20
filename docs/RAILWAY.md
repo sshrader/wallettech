@@ -19,11 +19,20 @@ One Railway **project** per environment (`dev` on devnet, `prod` on mainnet), ea
 3. Set variables per service (see `.env.example`):
    - `DATABASE_URL` = reference to the Postgres service's private URL.
    - `SOLANA_NETWORK` = `devnet` in dev, `mainnet` in prod.
-   - `ADMIN_API_TOKEN`, `HELIUS_WEBHOOK_SECRET`: long random values, different per environment.
-   - `NEXT_PUBLIC_API_URL` on `web` = the API's public URL.
+   - `HELIUS_WEBHOOK_SECRET`: long random value, different per environment.
+   - `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN` on `api`: the **web** service's final domain, e.g.
+     `wallettech.example.com` / `https://wallettech.example.com`. Passkeys are bound to this
+     domain; changing it later invalidates every passkey, so set your custom domain first.
+   - `TRUST_PROXY=true` on `api` so rate limiting sees real client IPs.
+   - `BOOTSTRAP_TOKEN` on `api`: long random value, only until the first admin exists.
+   - `API_URL` on `web` = the API's **private-network** URL (e.g. `http://api.railway.internal:3001`).
+     The browser only talks to the web origin, which proxies `/api/*` to the API.
 4. The `api` service runs `npm run db:migrate` as a pre-deploy command.
 5. In Helius, point the webhook at `https://<api-domain>/webhooks/helius` and set its auth
-   header to the same value as `HELIUS_WEBHOOK_SECRET`.
+   header to the same value as `HELIUS_WEBHOOK_SECRET`. This is the only path that must be
+   reachable on the API's public domain; consider blocking everything else there at the edge.
+6. Open `https://<web-domain>/bootstrap`, create the first admin passkey, register a second
+   passkey on a different device, then **delete `BOOTSTRAP_TOKEN`** and redeploy.
 
 ## Hardening checklist
 

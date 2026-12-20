@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkAllocation } from "./policy.js";
+import { canApprove, checkAllocation } from "./policy.js";
 import { findKeyMaterial } from "./secrets-guard.js";
 
 const base = {
@@ -29,6 +29,13 @@ test("rejects restricted and archived projects", () => {
 test("review status requires a second approver", () => {
   const r = checkAllocation({ ...base, riskStatus: "review" });
   assert.equal(r.ok && r.requiresSecondApprover, true);
+});
+
+test("separation of duties: no self-approval, requesters cannot approve", () => {
+  assert.equal(canApprove({ id: "u1", role: "approver" }, "u1").ok, false, "own request");
+  assert.equal(canApprove({ id: "u1", role: "admin" }, "u1").ok, false, "admins are not exempt");
+  assert.equal(canApprove({ id: "u2", role: "requester" }, "u1").ok, false, "wrong role");
+  assert.equal(canApprove({ id: "u2", role: "approver" }, "u1").ok, true);
 });
 
 test("secrets guard flags keypair arrays, seed phrases and long base58", () => {
