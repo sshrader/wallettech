@@ -1,0 +1,21 @@
+{
+  "name": "wallettech",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": ["apps/*", "packages/*"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev:api": "npm run dev -w @wallettech/api",
+    "dev:worker": "npm run dev -w @wallettech/worker",
+    "dev:web": "npm run dev -w @wallettech/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:generate": "npm run generate -w @wallettech/db",
+    "db:migrate": "npm run migrate -w @wallettech/db",
+    "db:up": "docker compose up -d postgres"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

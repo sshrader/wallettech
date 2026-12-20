@@ -1,0 +1,13 @@
+{
+  "$schema": "https://railway.com/railway.schema.json",
+  "build": {
+    "buildCommand": "npm ci && npm run build -w @wallettech/api"
+  },
+  "deploy": {
+    "preDeployCommand": "npm run db:migrate",
+    "startCommand": "npm run start -w @wallettech/api",
+    "healthcheckPath": "/health",
+    "restartPolicyType": "ON_FAILURE",
+    "restartPolicyMaxRetries": 5
+  }
+}

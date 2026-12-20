@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1797787674916,
+      "tag": "0000_equal_doctor_octopus",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797787675484,
+      "tag": "0001_audit_append_only",
+      "breakpoints": true
+    }
+  ]
+}
