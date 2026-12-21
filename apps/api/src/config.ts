@@ -17,6 +17,8 @@ export interface Config {
   sessionTtlMs: number;
   sessionIdleMs: number;
   inviteTtlMs: number;
+  /** Max attempts per minute per IP on sign-in, registration and bootstrap endpoints. */
+  authRateLimitMax: number;
 }
 
 export function loadConfig(): Config {
@@ -33,5 +35,6 @@ export function loadConfig(): Config {
     sessionTtlMs: 12 * 60 * 60 * 1000,
     sessionIdleMs: 2 * 60 * 60 * 1000,
     inviteTtlMs: 24 * 60 * 60 * 1000,
+    authRateLimitMax: 10,
   };
 }

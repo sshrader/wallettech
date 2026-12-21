@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: **Step 2 scaffold in place** (registry, audit log, webhook ingest, reconciliation stub).
+Status: **Step 2 mostly done**: registry, audit log, passkey auth, dashboard views, webhook ingest. Balances and reconciliation remain.
 
 ## Step 0: Decisions (before real funds)
 - [ ] Choose signer model (Squads vs external policy signer).
@@ -9,12 +9,14 @@ Status: **Step 2 scaffold in place** (registry, audit log, webhook ingest, recon
 
 ## Step 1: Foundation
 - [x] Monorepo, Postgres schema, append-only hash-chained audit log
-- [ ] Passkeys + MFA, per-user roles (requester / approver / admin)
+- [x] Passkeys (user verification required), per-user roles (requester / approver / admin)
+- [x] Step-up sign-in for sensitive actions; self-service add/remove passkeys
 
 ## Step 2: Registry and indexer
 - [x] Project and wallet registry API
 - [x] Helius webhook receiver with related-party tagging
-- [ ] Dashboard views (overview, wallets, audit)
+- [x] Dashboard views: overview, wallets and projects, users, audit log, security
+- [ ] Balances on the overview (worker stores them; API serves them)
 - [ ] Second RPC provider cross-check; ledger-vs-chain reconciliation
 
 ## Step 3: Funding workflow

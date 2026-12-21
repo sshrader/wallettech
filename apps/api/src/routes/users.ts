@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, eq, isNull } from "drizzle-orm";
 import { appendAudit, sessions, users, type Db } from "@wallettech/db";
 import { USER_ROLES } from "@wallettech/shared";
-import { actorOf, requireRole } from "../auth.js";
+import { actorOf, requireFreshSignIn, requireRole } from "../auth.js";
 import type { Config } from "../config.js";
 import { issueInvite } from "./auth.js";
 
@@ -11,6 +11,8 @@ const idParam = z.object({ id: z.string().uuid() });
 
 export function registerUserRoutes(app: FastifyInstance, db: Db, cfg: Config) {
   const adminOnly = { preHandler: requireRole("admin") };
+  // Sensitive: also needs a recent passkey sign-in.
+  const adminFresh = { preHandler: [requireRole("admin"), requireFreshSignIn()] };
 
   app.get("/users", adminOnly, async () =>
     db
@@ -20,7 +22,7 @@ export function registerUserRoutes(app: FastifyInstance, db: Db, cfg: Config) {
   );
 
   // Creates the user and returns a one-time invite code. The code is shown once and is not stored.
-  app.post("/users", adminOnly, async (req, reply) => {
+  app.post("/users", adminFresh, async (req, reply) => {
     const body = z
       .object({ email: z.string().email().max(200).transform((e) => e.toLowerCase()), displayName: z.string().min(1).max(100), role: z.enum(USER_ROLES) })
       .parse(req.body);
@@ -33,7 +35,7 @@ export function registerUserRoutes(app: FastifyInstance, db: Db, cfg: Config) {
   });
 
   // Lost device / extra passkey: issue a fresh one-time code for an existing user.
-  app.post("/users/:id/invite", adminOnly, async (req, reply) => {
+  app.post("/users/:id/invite", adminFresh, async (req, reply) => {
     const { id } = idParam.parse(req.params);
     const [user] = await db.select().from(users).where(eq(users.id, id));
     if (!user) return reply.code(404).send({ error: "Unknown user" });
@@ -42,7 +44,7 @@ export function registerUserRoutes(app: FastifyInstance, db: Db, cfg: Config) {
     return { inviteCode: code, expiresInHours: cfg.inviteTtlMs / 3_600_000 };
   });
 
-  app.post("/users/:id/role", adminOnly, async (req, reply) => {
+  app.post("/users/:id/role", adminFresh, async (req, reply) => {
     const { id } = idParam.parse(req.params);
     const { role } = z.object({ role: z.enum(USER_ROLES) }).parse(req.body);
     if (id === req.user!.id) return reply.code(409).send({ error: "You cannot change your own role" });

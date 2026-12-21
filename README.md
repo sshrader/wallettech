@@ -67,6 +67,8 @@ end without a browser.
   their own role or disable themselves, and `canApprove()` forbids self-approval.
 - **Sessions.** Opaque random tokens stored hashed, `HttpOnly` + `SameSite=Strict` cookie,
   12h absolute and 2h idle expiry, revoked on logout or when a user is disabled.
+- **Step-up for sensitive actions.** Issuing invites, creating users, changing roles, and adding
+  or removing passkeys require a passkey sign-in within the last 15 minutes.
 - **CSRF and abuse controls.** State-changing requests must carry our own `Origin`; auth
   endpoints are rate limited; failed sign-ins are written to the audit log.
 - **No key storage.** The schema holds public addresses and an opaque `signer_ref` only.
@@ -82,10 +84,11 @@ end without a browser.
 ## Known gaps (see docs/ROADMAP.md)
 
 - Lost-admin recovery: if the only admin loses every passkey there is no in-app recovery.
-  Register at least two passkeys per admin, and keep a documented break-glass procedure
+  Add a second passkey on the Security page, and keep a documented break-glass procedure
   (direct database access) in the threat model.
 - No signing flow yet. Funding proposals, simulation, and hardware/Squads approval are Step 3.
-- The dashboard UI covers sign-in only; data views are next.
+- The dashboard shows the registry, users, audit log and security settings. There are no
+  balances, budgets or funding screens yet (next phase).
 - Passkey flows are tested with a software authenticator, not yet by hand in a real browser
   with a hardware key. Do that once on a dev deployment.
 

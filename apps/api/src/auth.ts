@@ -13,7 +13,12 @@ export interface SessionUser {
   displayName: string;
   role: UserRole;
   sessionId: string;
+  /** When this sign-in happened (not last activity). Used for step-up on sensitive actions. */
+  signedInAt: Date;
 }
+
+/** Sensitive actions (issuing invites, changing roles) require a sign-in at most this old. */
+export const FRESH_SIGN_IN_MS = 15 * 60 * 1000;
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -60,6 +65,7 @@ export function sessionLoader(db: Db, cfg: Config) {
     const [row] = await db
       .select({
         sessionId: sessions.id,
+        signedInAt: sessions.createdAt,
         lastSeenAt: sessions.lastSeenAt,
         expiresAt: sessions.expiresAt,
         id: users.id,
@@ -77,7 +83,24 @@ export function sessionLoader(db: Db, cfg: Config) {
     if (now - row.lastSeenAt.getTime() > 60_000) {
       await db.update(sessions).set({ lastSeenAt: new Date(now) }).where(eq(sessions.id, row.sessionId));
     }
-    req.user = { id: row.id, email: row.email, displayName: row.displayName, role: row.role, sessionId: row.sessionId };
+    req.user = {
+      id: row.id,
+      email: row.email,
+      displayName: row.displayName,
+      role: row.role,
+      sessionId: row.sessionId,
+      signedInAt: row.signedInAt,
+    };
+  };
+}
+
+/** Step-up guard: the user must have signed in with their passkey recently. Use after requireRole. */
+export function requireFreshSignIn(maxAgeMs = FRESH_SIGN_IN_MS) {
+  return async function guard(req: FastifyRequest, reply: FastifyReply) {
+    if (!req.user) return reply.code(401).send({ error: "Not signed in" });
+    if (Date.now() - req.user.signedInAt.getTime() > maxAgeMs) {
+      return reply.code(403).send({ error: "Please sign in again to do this", code: "reauth_required" });
+    }
   };
 }
 

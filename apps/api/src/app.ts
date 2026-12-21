@@ -8,6 +8,7 @@ import { sessionLoader } from "./auth.js";
 import type { Config } from "./config.js";
 import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerOverviewRoutes } from "./routes/overview.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerUserRoutes } from "./routes/users.js";
 import { registerWalletRoutes } from "./routes/wallets.js";
@@ -64,6 +65,7 @@ export async function buildApp(db: Db, cfg: Config, opts: { logger?: boolean } =
   registerWebhookRoutes(app, db, cfg.webhookSecret);
   registerAuthRoutes(app, db, cfg);
   registerUserRoutes(app, db, cfg);
+  registerOverviewRoutes(app, db);
   registerProjectRoutes(app, db);
   registerWalletRoutes(app, db);
   registerAuditRoutes(app, db);

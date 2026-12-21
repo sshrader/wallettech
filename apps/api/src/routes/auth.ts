@@ -18,10 +18,19 @@ import {
   webauthnChallenges,
   type Db,
 } from "@wallettech/db";
-import { SESSION_COOKIE, createSession, randomToken, safeEqual, setSessionCookie, sha256 } from "../auth.js";
+import {
+  FRESH_SIGN_IN_MS,
+  SESSION_COOKIE,
+  createSession,
+  randomToken,
+  requireFreshSignIn,
+  requireRole,
+  safeEqual,
+  setSessionCookie,
+  sha256,
+} from "../auth.js";
 import type { Config } from "../config.js";
 
-const AUTH_LIMIT = { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } };
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 const emailSchema = z.string().email().max(200).transform((e) => e.toLowerCase());
@@ -66,6 +75,7 @@ const b64u = {
 };
 
 export function registerAuthRoutes(app: FastifyInstance, db: Db, cfg: Config) {
+  const AUTH_LIMIT = { config: { rateLimit: { max: cfg.authRateLimitMax, timeWindow: "1 minute" } } };
   // First admin only: allowed while no passkey exists anywhere, and only with BOOTSTRAP_TOKEN.
   app.post("/auth/bootstrap", AUTH_LIMIT, async (req, reply) => {
     const body = z.object({ email: emailSchema, displayName: z.string().min(1).max(100), token: z.string() }).parse(req.body);
@@ -210,10 +220,42 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db, cfg: Config) {
     return { id: row.user.id, email: row.user.email, displayName: row.user.displayName, role: row.user.role };
   });
 
+  // ---- Self-service passkey management ----
+  app.get("/auth/passkeys", { preHandler: requireRole() }, async (req) =>
+    db
+      .select({
+        id: passkeyCredentials.id,
+        label: passkeyCredentials.label,
+        transports: passkeyCredentials.transports,
+        createdAt: passkeyCredentials.createdAt,
+        lastUsedAt: passkeyCredentials.lastUsedAt,
+      })
+      .from(passkeyCredentials)
+      .where(eq(passkeyCredentials.userId, req.user!.id))
+      .orderBy(passkeyCredentials.createdAt),
+  );
+
+  // Issues a one-time code so a NEW authenticator (another device or key) can be enrolled for yourself.
+  app.post("/auth/passkeys/invite", { preHandler: [requireRole(), requireFreshSignIn()] }, async (req) => {
+    const code = await issueInvite(db, cfg, req.user!.id);
+    await appendAudit(db, { actor: req.user!.email, action: "auth.passkey.invite_self", subjectType: "user", subjectId: req.user!.id });
+    return { inviteCode: code, expiresInHours: cfg.inviteTtlMs / 3_600_000 };
+  });
+
+  app.delete("/auth/passkeys/:id", { preHandler: [requireRole(), requireFreshSignIn()] }, async (req, reply) => {
+    const { id } = z.object({ id: z.string().min(1).max(512) }).parse(req.params);
+    const mine = await db.select({ id: passkeyCredentials.id }).from(passkeyCredentials).where(eq(passkeyCredentials.userId, req.user!.id));
+    if (!mine.some((c) => c.id === id)) return reply.code(404).send({ error: "Passkey not found" });
+    if (mine.length <= 1) return reply.code(409).send({ error: "You cannot remove your only passkey. Add another first." });
+    await db.delete(passkeyCredentials).where(and(eq(passkeyCredentials.id, id), eq(passkeyCredentials.userId, req.user!.id)));
+    await appendAudit(db, { actor: req.user!.email, action: "auth.passkey.remove", subjectType: "user", subjectId: req.user!.id });
+    return { ok: true };
+  });
+
   app.get("/auth/me", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not signed in" });
-    const { id, email, displayName, role } = req.user;
-    return { id, email, displayName, role };
+    const { id, email, displayName, role, signedInAt } = req.user;
+    return { id, email, displayName, role, signedInAt, freshUntil: new Date(signedInAt.getTime() + FRESH_SIGN_IN_MS) };
   });
 
   app.post("/auth/logout", async (req, reply) => {

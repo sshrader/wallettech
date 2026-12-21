@@ -25,16 +25,17 @@ const cfg: Config = {
   sessionTtlMs: 12 * 3600_000,
   sessionIdleMs: 2 * 3600_000,
   inviteTtlMs: 24 * 3600_000,
+  authRateLimitMax: 1000, // high so the suite isn't throttled; the limit itself is tested separately below
 };
 
 const { db, pool } = createDb(url);
 let app: FastifyInstance;
 
 type Json = Record<string, any>;
-async function call(method: "GET" | "POST", path: string, opts: { body?: unknown; cookie?: string; origin?: string | null } = {}) {
+async function call(method: "GET" | "POST" | "DELETE", path: string, opts: { body?: unknown; cookie?: string; origin?: string | null } = {}) {
   const headers: Record<string, string> = {};
   if (opts.cookie) headers.cookie = opts.cookie;
-  if (opts.origin !== null && method === "POST") headers.origin = opts.origin ?? ORIGIN;
+  if (opts.origin !== null && method !== "GET") headers.origin = opts.origin ?? ORIGIN;
   const res = await app.inject({ method, url: path, headers, payload: opts.body as any });
   const setCookie = res.cookies.find((c) => c.name === "wt_session");
   return { status: res.statusCode, json: (res.body ? safeJson(res.body) : {}) as Json, cookie: setCookie?.value ? `wt_session=${setCookie.value}` : undefined };
@@ -127,6 +128,7 @@ describe("passkey auth and roles", () => {
     adminDevice.counter = 50;
     assert.equal((await loginWith(adminDevice, { counter: 51 })).res.status, 200);
     assert.equal((await loginWith(adminDevice, { counter: 10 })).res.status, 401);
+    adminDevice.counter = 51; // the real device is unaffected by the replayed attempt
   });
 
   test("registering without user verification is rejected", async () => {
@@ -197,6 +199,9 @@ describe("passkey auth and roles", () => {
 
   test("logout revokes the session server-side", async () => {
     const s = (await loginWith(adminDevice)).res;
+    assert.equal(s.status, 200, "login must succeed for this test to mean anything");
+    assert.ok(s.cookie);
+    assert.equal((await call("GET", "/auth/me", { cookie: s.cookie })).status, 200, "session works before logout");
     assert.equal((await call("POST", "/auth/logout", { cookie: s.cookie, body: {} })).status, 200);
     assert.equal((await call("GET", "/auth/me", { cookie: s.cookie })).status, 401);
     const rows = await db.select().from(sessions);
@@ -207,6 +212,70 @@ describe("passkey auth and roles", () => {
     assert.equal((await call("POST", "/webhooks/helius", { origin: null, body: [] })).status, 401);
     const ok = await app.inject({ method: "POST", url: "/webhooks/helius", headers: { authorization: "whsec" }, payload: [] });
     assert.equal(ok.statusCode, 200);
+  });
+
+  test("overview is available to any signed-in user", async () => {
+    const o = await call("GET", "/overview", { cookie: adminCookie });
+    assert.equal(o.status, 200);
+    assert.equal(o.json.projects.total, 1);
+    assert.equal(o.json.treasury.main, null);
+    assert.equal((await call("GET", "/overview")).status, 401);
+  });
+
+  test("passkeys: list, add a second device via self-invite, remove one, never the last", async () => {
+    const list1 = await call("GET", "/auth/passkeys", { cookie: adminCookie });
+    assert.equal(list1.status, 200);
+    assert.equal(list1.json.length, 1);
+    const firstId = list1.json[0].id;
+
+    const inv = await call("POST", "/auth/passkeys/invite", { cookie: adminCookie, body: {} });
+    assert.equal(inv.status, 200, JSON.stringify(inv.json));
+    const second = await enrol(inv.json.inviteCode);
+    assert.equal(second.reg.status, 201, JSON.stringify(second.reg.json));
+
+    const list2 = await call("GET", "/auth/passkeys", { cookie: adminCookie });
+    assert.equal(list2.json.length, 2);
+
+    // The same authenticator cannot be enrolled twice (excludeCredentials).
+    const again = await call("POST", "/users/" + (await call("GET", "/auth/me", { cookie: adminCookie })).json.id + "/invite", { cookie: adminCookie, body: {} });
+    const dupOpts = await call("POST", "/auth/register/options", { body: { code: again.json.inviteCode } });
+    assert.ok(dupOpts.json.options.excludeCredentials.length >= 2, "existing passkeys are excluded");
+
+    assert.equal((await call("DELETE", `/auth/passkeys/${encodeURIComponent(second.device.credentialId.toString("base64url"))}`, { cookie: adminCookie })).status, 200);
+    assert.equal((await call("GET", "/auth/passkeys", { cookie: adminCookie })).json.length, 1);
+    assert.equal((await call("DELETE", `/auth/passkeys/${encodeURIComponent(firstId)}`, { cookie: adminCookie })).status, 409, "cannot remove the only passkey");
+    const theirs = requesterDevice.credentialId.toString("base64url");
+    assert.equal((await call("DELETE", `/auth/passkeys/${encodeURIComponent(theirs)}`, { cookie: adminCookie })).status, 404, "cannot touch another user's passkey");
+    assert.equal((await call("GET", "/auth/passkeys")).status, 401);
+  });
+
+  test("sensitive actions need a recent passkey sign-in (step-up)", async () => {
+    await db.execute(sql`update sessions set created_at = now() - interval '20 minutes' where user_id = (select id from users where email = 'admin@x.io')`);
+    const user = { email: "later@x.io", displayName: "Later", role: "requester" };
+    for (const r of [
+      await call("POST", "/users", { cookie: adminCookie, body: user }),
+      await call("POST", "/auth/passkeys/invite", { cookie: adminCookie, body: {} }),
+    ]) {
+      assert.equal(r.status, 403);
+      assert.equal(r.json.code, "reauth_required");
+    }
+    assert.equal((await call("GET", "/users", { cookie: adminCookie })).status, 200, "reads still work on an older session");
+
+    const fresh = (await loginWith(adminDevice)).res;
+    assert.equal(fresh.status, 200);
+    assert.equal((await call("POST", "/users", { cookie: fresh.cookie, body: user })).status, 201, "works again after signing in");
+  });
+
+  test("auth endpoints are rate limited", async () => {
+    const strict = await buildApp(db, { ...cfg, authRateLimitMax: 3 }, { logger: false });
+    await strict.ready();
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = await strict.inject({ method: "POST", url: "/auth/login/options", headers: { origin: ORIGIN }, payload: {} });
+      statuses.push(r.statusCode);
+    }
+    await strict.close();
+    assert.deepEqual(statuses, [200, 200, 200, 429, 429]);
   });
 
   test("audit hash chain is intact after all of the above", async () => {
