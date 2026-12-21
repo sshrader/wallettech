@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, failure, type Failure, type Project, type Wallet } from "../../../lib/api";
+import { api, failure, sol, when, type Failure, type Project, type Wallet } from "../../../lib/api";
 import { useMe } from "../../../lib/me";
 import { Notice } from "../../../components/Notice";
 
@@ -32,7 +32,7 @@ function WalletTable({ wallets }: { wallets: Wallet[] }) {
   if (wallets.length === 0) return <p className="muted">No wallets registered.</p>;
   return (
     <table>
-      <thead><tr><th>Label</th><th>Role</th><th>Address</th><th>Network</th><th>Signer</th></tr></thead>
+      <thead><tr><th>Label</th><th>Role</th><th>Address</th><th>Network</th><th>Balance</th><th>Signer</th></tr></thead>
       <tbody>
         {wallets.map((w) => (
           <tr key={w.id}>
@@ -40,6 +40,7 @@ function WalletTable({ wallets }: { wallets: Wallet[] }) {
             <td>{w.role}</td>
             <td><a href={explorer(w)} target="_blank" rel="noreferrer noopener" title={w.address}><code>{w.address.slice(0, 6)}…{w.address.slice(-6)}</code></a></td>
             <td>{w.network}</td>
+            <td title={w.balanceError ?? undefined}>{sol(w.balanceLamports)}{w.balanceError ? <span className="muted"> · stale (check failed)</span> : w.balanceCheckedAt ? <span className="muted"> · {when(w.balanceCheckedAt)}</span> : null}</td>
             <td>{w.signerKind}{w.signerRef ? <span className="muted"> · {w.signerRef}</span> : null}</td>
           </tr>
         ))}

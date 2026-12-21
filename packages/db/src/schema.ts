@@ -67,6 +67,11 @@ export const wallets = pgTable(
     /** Opaque reference to the signing mechanism. Never a key. */
     signerRef: text("signer_ref"),
     active: boolean("active").notNull().default(true),
+    /** Last observed on-chain SOL balance (lamports). Observation only; the chain is the source of truth. */
+    balanceLamports: bigint("balance_lamports", { mode: "number" }),
+    balanceCheckedAt: timestamp("balance_checked_at", { withTimezone: true }),
+    /** Set when the last balance check failed; the previous balance is kept so it is visibly stale. */
+    balanceError: text("balance_error"),
     createdAt: createdAt(),
   },
   (t) => [

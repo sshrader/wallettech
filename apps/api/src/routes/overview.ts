@@ -12,7 +12,7 @@ export function registerOverviewRoutes(app: FastifyInstance, db: Db) {
       n(db.select({ n: count() }).from(wallets)),
       n(db.select({ n: count() }).from(riskEvents).where(isNull(riskEvents.resolvedAt))),
       n(db.select({ n: count() }).from(approvals).where(eq(approvals.status, "pending"))),
-      db.select({ role: wallets.role, label: wallets.label, network: wallets.network }).from(wallets).where(isNull(wallets.projectId)),
+      db.select({ role: wallets.role, label: wallets.label, network: wallets.network, balanceLamports: wallets.balanceLamports, balanceCheckedAt: wallets.balanceCheckedAt }).from(wallets).where(isNull(wallets.projectId)),
       db.select({ createdAt: auditLogs.createdAt }).from(auditLogs).orderBy(desc(auditLogs.id)).limit(1),
     ]);
     return {

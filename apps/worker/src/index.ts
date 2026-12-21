@@ -2,7 +2,7 @@ import { createDb, appendAudit, verifyAuditChain } from "@wallettech/db";
 import { reconcileBalances } from "./reconcile.js";
 
 const { db } = createDb();
-const INTERVAL_MS = 5 * 60 * 1000;
+const INTERVAL_MS = Number(process.env.WORKER_INTERVAL_MS ?? 60_000);
 
 async function tick() {
   try {
@@ -17,7 +17,16 @@ async function tick() {
   }
 }
 
-await appendAudit(db, { actor: "worker", action: "worker.start" });
+// Wait for the database schema (the api service runs migrations on deploy) instead of crash-looping.
+for (let attempt = 1; ; attempt++) {
+  try {
+    await appendAudit(db, { actor: "worker", action: "worker.start" });
+    break;
+  } catch (err) {
+    console.error(`database not ready (attempt ${attempt}); retrying in 10s`, (err as Error).message);
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+}
 console.log(`worker started (network=${process.env.SOLANA_NETWORK ?? "devnet"})`);
 await tick();
 setInterval(tick, INTERVAL_MS);

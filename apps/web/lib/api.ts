@@ -26,6 +26,9 @@ export interface Wallet {
   signerKind: string;
   signerRef: string | null;
   active: boolean;
+  balanceLamports: number | null;
+  balanceCheckedAt: string | null;
+  balanceError: string | null;
 }
 export interface AuditRow {
   id: number;
@@ -49,10 +52,16 @@ export interface Passkey {
   createdAt: string;
   lastUsedAt: string | null;
 }
+export interface TreasuryInfo {
+  label: string;
+  network: string;
+  balanceLamports: number | null;
+  balanceCheckedAt: string | null;
+}
 export interface Overview {
   projects: { total: number; active: number };
   wallets: { total: number };
-  treasury: { main: { label: string; network: string } | null; ops: { label: string; network: string } | null };
+  treasury: { main: TreasuryInfo | null; ops: TreasuryInfo | null };
   openRiskEvents: number;
   pendingApprovals: number;
   lastAuditAt: string | null;
@@ -96,4 +105,9 @@ export function errorText(data: unknown): string {
 
 export function when(iso: string | null | undefined): string {
   return iso ? new Date(iso).toLocaleString() : "never";
+}
+
+export function sol(lamports: number | null | undefined): string {
+  if (lamports === null || lamports === undefined) return "not checked yet";
+  return `${(lamports / 1e9).toLocaleString(undefined, { maximumFractionDigits: 4 })} SOL`;
 }
