@@ -10,11 +10,13 @@ import { registerAuditRoutes } from "./routes/audit.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerOverviewRoutes } from "./routes/overview.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerSignerRoutes } from "./routes/signer.js";
+import type { SignerProvider } from "./signer/provider.js";
 import { registerUserRoutes } from "./routes/users.js";
 import { registerWalletRoutes } from "./routes/wallets.js";
 import { registerWebhookRoutes } from "./routes/webhooks.js";
 
-export async function buildApp(db: Db, cfg: Config, opts: { logger?: boolean } = {}) {
+export async function buildApp(db: Db, cfg: Config, opts: { logger?: boolean; signer?: SignerProvider } = {}) {
   const app = Fastify({
     logger: opts.logger === false ? false : {
       level: "info",
@@ -68,6 +70,7 @@ export async function buildApp(db: Db, cfg: Config, opts: { logger?: boolean } =
   registerOverviewRoutes(app, db);
   registerProjectRoutes(app, db);
   registerWalletRoutes(app, db);
+  registerSignerRoutes(app, db, opts.signer);
   registerAuditRoutes(app, db);
   return app;
 }

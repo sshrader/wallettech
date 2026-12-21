@@ -5,6 +5,15 @@ import { api, failure, type Failure, type Project, type Wallet } from "../../../
 import { useMe } from "../../../lib/me";
 import { Notice } from "../../../components/Notice";
 
+interface SignerInfo {
+  configured: boolean;
+  provider?: string;
+  organizationName?: string;
+  username?: string;
+  error?: string;
+}
+
+const PROJECT_ROLE_COUNT = 4;
 const ROLES = ["treasury_main", "treasury_ops", "dev", "ops", "trade", "test"];
 const SIGNERS = ["hardware", "squads", "kms", "external"];
 const NETWORKS = ["devnet", "mainnet"];
@@ -45,6 +54,9 @@ export default function WalletsPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [err, setErr] = useState<Failure | null>(null);
+  const [signer, setSigner] = useState<SignerInfo | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [info, setInfo] = useState<string>("");
 
   const [pf, setPf] = useState({ slug: "", name: "", network: "devnet" });
   const [wf, setWf] = useState({ projectSlug: "", role: "dev", label: "", address: "", network: "devnet", signerKind: "external", signerRef: "" });
@@ -55,6 +67,23 @@ export default function WalletsPage() {
     if (w.ok) setWallets(w.data); else setErr(failure(w));
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (admin) api<SignerInfo>("/signer/status").then((r) => r.ok && setSigner(r.data));
+  }, [admin]);
+
+  async function generate(p: Project) {
+    setErr(null);
+    setInfo("");
+    setBusy(p.slug);
+    const r = await api<{ created: { label: string }[]; error?: string }>(`/projects/${p.slug}/wallets/generate`, { body: {} });
+    setBusy(null);
+    if (!r.ok) {
+      await load(); // a partial run may still have created some wallets
+      return setErr(failure(r));
+    }
+    setInfo(r.data.created.length ? `Created ${r.data.created.map((c) => c.label).join(", ")}.` : "Nothing to create: this project already has all four wallets.");
+    load();
+  }
 
   async function createProject(e: React.FormEvent) {
     e.preventDefault();
@@ -92,6 +121,16 @@ export default function WalletsPage() {
       <h1>Wallets and projects</h1>
       <p className="muted">A registry of public addresses and who controls them. Nothing here can move funds.</p>
       <Notice error={err} />
+      {info && <div className="notice ok">{info}</div>}
+      {admin && signer && (
+        signer.configured && !signer.error ? (
+          <div className="notice ok">Key service connected: {signer.organizationName} (acting as <code>{signer.username}</code>). Project wallets can be generated with one click; their private keys never leave the service.</div>
+        ) : signer.configured ? (
+          <div className="notice error">{signer.error}</div>
+        ) : (
+          <div className="notice warn">No key service is connected, so project wallets must be registered by hand. See <code>docs/TURNKEY.md</code> to enable one-click generation.</div>
+        )
+      )}
 
       <h2>Treasury</h2>
       <WalletTable wallets={treasury} />
@@ -100,6 +139,9 @@ export default function WalletsPage() {
         <section key={p.id}>
           <h2>{p.name} <span className="pill">{p.slug}</span> <span className="pill">{p.status}</span> <span className="pill">{p.network}</span></h2>
           <WalletTable wallets={wallets.filter((w) => w.projectId === p.id)} />
+          {admin && signer?.configured && !signer.error && wallets.filter((w) => w.projectId === p.id).length < PROJECT_ROLE_COUNT && (
+            <p><button disabled={busy !== null} onClick={() => generate(p)}>{busy === p.slug ? "Generating…" : "Generate missing wallets"}</button></p>
+          )}
         </section>
       ))}
       {projects.length === 0 && <p className="muted">No projects yet.</p>}

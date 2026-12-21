@@ -1,11 +1,14 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
+import { randomBytes, randomUUID } from "node:crypto";
+import { getAddressDecoder } from "@solana/kit";
 import { createDb, sessions, verifyAuditChain } from "@wallettech/db";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { SoftAuthenticator } from "./soft-authenticator.js";
+import type { SignerProvider } from "../src/signer/provider.js";
 
 const url = process.env.DATABASE_URL ?? "";
 if (!/\/[^/]*_test$/.test(url)) {
@@ -58,6 +61,22 @@ async function loginWith(device: SoftAuthenticator, o: Parameters<SoftAuthentica
   assert.equal(opts.status, 200);
   const res = await call("POST", "/auth/login/verify", { body: { challengeId: opts.json.challengeId, response: device.login(opts.json.options.challenge, o) } });
   return { opts, res };
+}
+
+
+/** Stand-in for a key service: returns valid public addresses only, like the real contract. */
+class FakeSigner implements SignerProvider {
+  readonly name = "fake";
+  labels: string[] = [];
+  failOnCall: number | null = null;
+  async createWallet(label: string) {
+    this.labels.push(label);
+    if (this.failOnCall === this.labels.length) throw new Error("boom");
+    return { address: getAddressDecoder().decode(randomBytes(32)), signerRef: `fake:${randomUUID()}` };
+  }
+  async status() {
+    return { provider: "fake", organizationId: "org-1", organizationName: "Test Org", username: "restricted-bot" };
+  }
 }
 
 before(async () => {
@@ -247,6 +266,77 @@ describe("passkey auth and roles", () => {
     const theirs = requesterDevice.credentialId.toString("base64url");
     assert.equal((await call("DELETE", `/auth/passkeys/${encodeURIComponent(theirs)}`, { cookie: adminCookie })).status, 404, "cannot touch another user's passkey");
     assert.equal((await call("GET", "/auth/passkeys")).status, 401);
+  });
+
+  test("key service: not configured means generation is off", async () => {
+    const st = await call("GET", "/signer/status", { cookie: adminCookie });
+    assert.equal(st.status, 200);
+    assert.equal(st.json.configured, false);
+    const gen = await call("POST", "/projects/p01/wallets/generate", { cookie: adminCookie, body: {} });
+    assert.equal(gen.status, 503);
+  });
+
+  test("key service: generates a project's wallets, resumes after a failure, never returns keys", async () => {
+    // audit_logs is append-only and survives between runs, so only count entries made during this test.
+    const startId = ((await call("GET", "/audit", { cookie: adminCookie })).json as Json[])[0]?.id ?? 0;
+    const fake = new FakeSigner();
+    const withSigner = await buildApp(db, cfg, { logger: false, signer: fake });
+    await withSigner.ready();
+    const go = async (method: "GET" | "POST", url: string, cookie: string | undefined, payload?: unknown) => {
+      const r = await withSigner.inject({ method, url, headers: { ...(cookie ? { cookie } : {}), ...(method === "POST" ? { origin: ORIGIN } : {}) }, payload: payload as any });
+      return { status: r.statusCode, json: safeJson(r.body) as Json };
+    };
+
+    // status
+    const st = await go("GET", "/signer/status", adminCookie);
+    assert.deepEqual([st.json.configured, st.json.provider, st.json.username], [true, "fake", "restricted-bot"]);
+
+    // permissions: non-admins cannot generate
+    const reqCookie = (await loginWith(requesterDevice)).res.cookie;
+    assert.equal((await go("POST", "/projects/p01/wallets/generate", reqCookie, {})).status, 403);
+    assert.equal((await go("POST", "/projects/p01/wallets/generate", undefined, {})).status, 401);
+    assert.equal((await go("POST", "/projects/nope/wallets/generate", adminCookie, {})).status, 400);
+    assert.equal((await go("POST", "/projects/p09/wallets/generate", adminCookie, {})).status, 404);
+
+    // happy path: all four project roles, in order, labelled and stored as key-service wallets
+    const all = await go("POST", "/projects/p01/wallets/generate", adminCookie, {});
+    assert.equal(all.status, 201, JSON.stringify(all.json));
+    assert.deepEqual(all.json.created.map((c: Json) => c.label), ["P01-DEV", "P01-OPS", "P01-TRADE", "P01-TEST"]);
+    const rows = (await call("GET", "/wallets?projectSlug=p01", { cookie: adminCookie })).json as Json[];
+    assert.equal(rows.length, 4);
+    assert.ok(rows.every((w) => w.signerKind === "kms" && String(w.signerRef).startsWith("fake:") && w.network === "devnet"));
+    assert.ok(!JSON.stringify(all.json).match(/secret|private|seed|mnemonic/i), "response carries no key material");
+
+    // idempotent: nothing more to create
+    const again = await go("POST", "/projects/p01/wallets/generate", adminCookie, {});
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.json.created, []);
+
+    // subset, then fill in the rest
+    assert.equal((await call("POST", "/projects", { cookie: adminCookie, body: { slug: "p02", name: "Second" } })).status, 201);
+    const part = await go("POST", "/projects/p02/wallets/generate", adminCookie, { roles: ["dev", "trade"] });
+    assert.deepEqual(part.json.created.map((c: Json) => c.role), ["dev", "trade"]);
+    const rest = await go("POST", "/projects/p02/wallets/generate", adminCookie, {});
+    assert.deepEqual(rest.json.created.map((c: Json) => c.role), ["ops", "test"]);
+
+    // failure part-way: what was created is kept, and a re-run resumes
+    assert.equal((await call("POST", "/projects", { cookie: adminCookie, body: { slug: "p03", name: "Third" } })).status, 201);
+    fake.labels = [];
+    fake.failOnCall = 3;
+    const broken = await go("POST", "/projects/p03/wallets/generate", adminCookie, {});
+    assert.equal(broken.status, 502);
+    assert.equal(broken.json.created.length, 2);
+    assert.equal(((await call("GET", "/wallets?projectSlug=p03", { cookie: adminCookie })).json as Json[]).length, 2);
+    fake.failOnCall = null;
+    const resumed = await go("POST", "/projects/p03/wallets/generate", adminCookie, {});
+    assert.deepEqual(resumed.json.created.map((c: Json) => c.role), ["trade", "test"]);
+
+    // audit trail records who generated what, without secrets
+    const audit = (await call("GET", "/audit", { cookie: adminCookie })).json as Json[];
+    const gens = audit.filter((a) => a.action === "wallet.generate" && a.id > startId);
+    assert.equal(gens.length, 4 + 4 + 4);
+    assert.ok(gens.every((a) => a.actor === "admin@x.io"));
+    await withSigner.close();
   });
 
   test("sensitive actions need a recent passkey sign-in (step-up)", async () => {

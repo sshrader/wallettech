@@ -71,6 +71,8 @@ end without a browser.
   or removing passkeys require a passkey sign-in within the last 15 minutes.
 - **CSRF and abuse controls.** State-changing requests must carry our own `Origin`; auth
   endpoints are rate limited; failed sign-ins are written to the audit log.
+- **Keys live in a key service, not here.** Project wallets can be generated through Turnkey (keys are
+  created inside its enclaves; this app only receives public addresses). See [docs/TURNKEY.md](docs/TURNKEY.md).
 - **No key storage.** The schema holds public addresses and an opaque `signer_ref` only.
 - **Key-material guard.** The API rejects any request body that looks like a secret key,
   keypair array, or seed phrase, and request bodies and auth headers are redacted from logs.
@@ -86,6 +88,7 @@ end without a browser.
 - Lost-admin recovery: if the only admin loses every passkey there is no in-app recovery.
   Add a second passkey on the Security page, and keep a documented break-glass procedure
   (direct database access) in the threat model.
+- Wallet generation exists, but signing does not yet: the app cannot spend from generated wallets.
 - No signing flow yet. Funding proposals, simulation, and hardware/Squads approval are Step 3.
 - The dashboard shows the registry, users, audit log and security settings. There are no
   balances, budgets or funding screens yet (next phase).

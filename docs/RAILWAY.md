@@ -25,6 +25,8 @@ One Railway **project** per environment (`dev` on devnet, `prod` on mainnet), ea
      domain; changing it later invalidates every passkey, so set your custom domain first.
    - `TRUST_PROXY=true` on `api` so rate limiting sees real client IPs.
    - `BOOTSTRAP_TOKEN` on `api`: long random value, only until the first admin exists.
+   - Optional, for one-click wallet generation (`docs/TURNKEY.md`) on `api`: `TURNKEY_ORGANIZATION_ID`,
+     `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY` (a secret; use a restricted, non-root key service user).
    - `API_URL` on `web` = the API's **private-network** URL (e.g. `http://api.railway.internal:3001`).
      The browser only talks to the web origin, which proxies `/api/*` to the API.
 4. The `api` service runs `npm run db:migrate` as a pre-deploy command.

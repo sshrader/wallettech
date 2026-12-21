@@ -25,7 +25,8 @@ Status: **Step 2 mostly done**: registry, audit log, passkey auth, dashboard vie
 - [ ] Signature matching and reconciliation status
 
 ## Step 4: Project wallet operations
-- [ ] External signer integration with policy limits
+- [x] Key service (Turnkey) wallet generation for project wallets
+- [ ] Signing through the key service, bounded by its policies
 - [ ] Mint / freeze / upgrade authority register and revocation checklist
 - [ ] Platform rules tracking; block self-trading unless explicitly approved and disclosed
 
